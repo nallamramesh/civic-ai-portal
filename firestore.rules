@@ -13,7 +13,7 @@ service cloud.firestore {
     }
 
     function authRole() {
-      return request.auth.token.role;
+      return isSignedIn() ? request.auth.token.get('role', null) : null;
     }
 
     function userExists() {
@@ -25,11 +25,13 @@ service cloud.firestore {
     }
 
     function currentRole() {
-      return authRole() != null ? authRole() : (userExists() ? userDoc().data.role : null);
+      return authRole() != null
+        ? authRole()
+        : (userExists() ? userDoc().data.get('role', null) : null);
     }
 
     function isActiveUser() {
-      return isSignedIn() && (!userExists() || userDoc().data.accountStatus == 'active');
+      return isSignedIn() && (!userExists() || userDoc().data.get('accountStatus', 'inactive') == 'active');
     }
 
     function isSuperAdmin() {
@@ -50,6 +52,16 @@ service cloud.firestore {
 
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function inOfficerJurisdiction(c) {
+      let u = userDoc().data;
+      let level = u.get('hierarchyLevel', 0);
+      return c.get('assignedOfficerId', null) == request.auth.uid
+        || (level == 1 && u.get('wardId', '') != '' && c.get('wardId', '') == u.get('wardId', ''))
+        || (level == 2 && u.get('villageId', '') != '' && c.get('villageId', '') == u.get('villageId', ''))
+        || (level == 3 && u.get('mandalId', '') != '' && c.get('mandalId', '') == u.get('mandalId', ''))
+        || (level >= 4 && u.get('districtId', '') != '' && c.get('districtId', '') == u.get('districtId', ''));
     }
 
     // ---------------------------------------------------------
@@ -92,7 +104,7 @@ service cloud.firestore {
       // employee directory records for automatic ward officer routing.
       allow read: if isOwner(userId)
         || isAdmin()
-        || (isSignedIn() && resource.data.role == 'employee' && resource.data.accountStatus == 'active');
+        || (isSignedIn() && resource.data.get('role', '') == 'employee' && resource.data.get('accountStatus', '') == 'active');
 
       // Self-registration strictly creates a citizen account with no admin privileges.
       // Admins can provision employee accounts; Super Admins can provision admin accounts.
@@ -119,8 +131,8 @@ service cloud.firestore {
           && request.resource.data.get('designationId', null) == resource.data.get('designationId', null)
           && request.resource.data.get('departmentId', null) == resource.data.get('departmentId', null)
         )
-        || (isAdmin() && resource.data.role == 'employee' && request.resource.data.role == 'employee')
-        || (isSuperAdmin() && resource.data.role in ['employee', 'admin']);
+        || (isAdmin() && resource.data.get('role', '') == 'employee' && request.resource.data.role == 'employee')
+        || (isSuperAdmin() && resource.data.get('role', '') in ['employee', 'admin']);
 
       allow delete: if false;
     }
@@ -132,30 +144,18 @@ service cloud.firestore {
     // ---------------------------------------------------------
     match /complaints/{complaintDocId} {
       allow read: if isAdmin()
-        || (isCitizen() && resource.data.citizenId == request.auth.uid)
-        || (isEmployee() && (
-              resource.data.assignedOfficerId == request.auth.uid
-              || (userDoc().data.wardId != '' && resource.data.wardId == userDoc().data.wardId && userDoc().data.hierarchyLevel == 1)
-              || (userDoc().data.villageId != '' && resource.data.villageId == userDoc().data.villageId && userDoc().data.hierarchyLevel == 2)
-              || (userDoc().data.mandalId != '' && resource.data.mandalId == userDoc().data.mandalId && userDoc().data.hierarchyLevel == 3)
-              || (userDoc().data.districtId != '' && resource.data.districtId == userDoc().data.districtId && userDoc().data.hierarchyLevel >= 4)
-           ));
+        || (isCitizen() && resource.data.get('citizenId', '') == request.auth.uid)
+        || (isEmployee() && inOfficerJurisdiction(resource.data));
 
       allow create: if isCitizen()
         && request.resource.data.citizenId == request.auth.uid
         && request.resource.data.status in ['Submitted', 'Assigned'];
 
       allow update: if isAdmin()
-        || (isEmployee() && (
-              resource.data.assignedOfficerId == request.auth.uid
-              || (userDoc().data.wardId != '' && resource.data.wardId == userDoc().data.wardId && userDoc().data.hierarchyLevel == 1)
-              || (userDoc().data.villageId != '' && resource.data.villageId == userDoc().data.villageId && userDoc().data.hierarchyLevel == 2)
-              || (userDoc().data.mandalId != '' && resource.data.mandalId == userDoc().data.mandalId && userDoc().data.hierarchyLevel == 3)
-              || (userDoc().data.districtId != '' && resource.data.districtId == userDoc().data.districtId && userDoc().data.hierarchyLevel >= 4)
-           ))
+        || (isEmployee() && inOfficerJurisdiction(resource.data))
         || (isCitizen()
-              && resource.data.citizenId == request.auth.uid
-              && resource.data.status in ['Resolved', 'Closed', 'Rejected']
+              && resource.data.get('citizenId', '') == request.auth.uid
+              && resource.data.get('status', '') in ['Resolved', 'Closed', 'Rejected']
               && request.resource.data.status == 'Reopened');
 
       allow delete: if false;
@@ -167,12 +167,12 @@ service cloud.firestore {
     match /complaintHistory/{entryId} {
       allow read: if isAdmin()
         || (isEmployee() && (
-              get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.assignedOfficerId == request.auth.uid
-              || get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.districtId == userDoc().data.districtId
+              get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.get('assignedOfficerId', null) == request.auth.uid
+              || get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.get('districtId', '') == userDoc().data.get('districtId', '')
            ))
         || (isCitizen()
-            && resource.data.visibility == 'public'
-            && get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.citizenId == request.auth.uid);
+            && resource.data.get('visibility', '') == 'public'
+            && get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.get('citizenId', '') == request.auth.uid);
       allow create: if isSignedIn();
       allow update, delete: if false;
     }
@@ -183,12 +183,12 @@ service cloud.firestore {
     match /escalations/{escalationId} {
       allow read: if isAdmin()
         || (isEmployee() && (
-              resource.data.fromOfficerId == request.auth.uid
-              || resource.data.toOfficerId == request.auth.uid
-              || get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.districtId == userDoc().data.districtId
+              resource.data.get('fromOfficerId', null) == request.auth.uid
+              || resource.data.get('toOfficerId', null) == request.auth.uid
+              || get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.get('districtId', '') == userDoc().data.get('districtId', '')
            ))
         || (isCitizen()
-            && get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.citizenId == request.auth.uid);
+            && get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.get('citizenId', '') == request.auth.uid);
       allow create: if isAdmin();
       allow update, delete: if false;
     }
