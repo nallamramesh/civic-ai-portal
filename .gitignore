@@ -1,0 +1,27 @@
+# Dependencies
+node_modules
+functions/node_modules
+
+# Production builds
+dist
+functions/lib
+*.tsbuildinfo
+
+# Environment variables & secrets (NEVER COMMIT)
+.env
+.env.local
+.env.*.local
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+
+# Firebase
+.firebase
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+emulator-data
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db

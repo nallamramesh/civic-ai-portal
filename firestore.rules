@@ -1,0 +1,237 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------
+    // Helper Functions (never trust client-supplied role fields)
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function authRole() {
+      return request.auth.token.role;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasRole(r) {
+      return isSignedIn() && (
+        authRole() == r ||
+        (authRole() == null && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && userDoc().data.role == r)
+      );
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        userDoc().data.accountStatus == 'active'
+      );
+    }
+
+    function isSuperAdmin() {
+      return isActiveUser() && hasRole('super_admin');
+    }
+
+    function isAdmin() {
+      return isActiveUser() && (hasRole('admin') || hasRole('super_admin'));
+    }
+
+    function isEmployee() {
+      return isActiveUser() && hasRole('employee');
+    }
+
+    function isCitizen() {
+      return isActiveUser() && hasRole('citizen');
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ---------------------------------------------------------
+    // Public aggregate statistics (no PII, written by Cloud Functions)
+    // ---------------------------------------------------------
+    match /publicStats/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Users collection (strict role/permission isolation)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Self-registration strictly creates a citizen account with no admin privileges
+      allow create: if isOwner(userId)
+        && request.resource.data.role == 'citizen'
+        && request.resource.data.accountStatus == 'active'
+        && !('permissions' in request.resource.data)
+        && !('hierarchyLevel' in request.resource.data)
+        && !('employeeId' in request.resource.data);
+
+      // Users may only update their own non-privileged profile fields
+      allow update: if isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.accountStatus == resource.data.accountStatus
+        && request.resource.data.get('permissions', null) == resource.data.get('permissions', null)
+        && request.resource.data.get('hierarchyLevel', null) == resource.data.get('hierarchyLevel', null)
+        && request.resource.data.get('employeeId', null) == resource.data.get('employeeId', null)
+        && request.resource.data.get('designationId', null) == resource.data.get('designationId', null)
+        && request.resource.data.get('departmentId', null) == resource.data.get('departmentId', null);
+
+      // Only Cloud Functions (Admin SDK) should create/modify employees/admins or delete users
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Complaints collection
+    // Writes happen exclusively via Cloud Functions to guarantee
+    // atomic reference numbers, assignment, history, and notifications.
+    // ---------------------------------------------------------
+    match /complaints/{complaintDocId} {
+      allow read: if isAdmin()
+        || (isCitizen() && resource.data.citizenId == request.auth.uid)
+        || (isEmployee() && (
+              resource.data.assignedOfficerId == request.auth.uid
+              || (userDoc().data.wardId != '' && resource.data.wardId == userDoc().data.wardId && userDoc().data.hierarchyLevel == 1)
+              || (userDoc().data.villageId != '' && resource.data.villageId == userDoc().data.villageId && userDoc().data.hierarchyLevel == 2)
+              || (userDoc().data.mandalId != '' && resource.data.mandalId == userDoc().data.mandalId && userDoc().data.hierarchyLevel == 3)
+              || (userDoc().data.districtId != '' && resource.data.districtId == userDoc().data.districtId && userDoc().data.hierarchyLevel >= 4)
+           ));
+
+      allow create, update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Complaint History (immutable; citizens only see public entries)
+    // ---------------------------------------------------------
+    match /complaintHistory/{entryId} {
+      allow read: if isAdmin()
+        || isEmployee() && (
+            get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.assignedOfficerId == request.auth.uid
+            || get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.districtId == userDoc().data.districtId
+           )
+        || (isCitizen()
+            && resource.data.visibility == 'public'
+            && get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.citizenId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Escalation Records (append-only via Cloud Functions; never deletable)
+    // ---------------------------------------------------------
+    match /escalations/{escalationId} {
+      allow read: if isAdmin()
+        || (isEmployee() && (
+              resource.data.fromOfficerId == request.auth.uid
+              || resource.data.toOfficerId == request.auth.uid
+              || get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.districtId == userDoc().data.districtId
+           ))
+        || (isCitizen()
+            && get(/databases/$(database)/documents/complaints/$(resource.data.complaintDocId)).data.citizenId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Notifications (users can read and mark their own as read)
+    // ---------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow create, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Configurable Geographical Hierarchy & Taxonomy
+    // Public read required for registration dropdowns & public portal.
+    // Writes restricted to Administrators.
+    // ---------------------------------------------------------
+    match /districts/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /mandals/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /villages/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /wards/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /departments/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /designations/{id} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+    match /complaintCategories/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Escalation Policies (Admin / Super Admin manage)
+    // ---------------------------------------------------------
+    match /escalationPolicies/{id} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Role Permissions (Super Admin only)
+    // ---------------------------------------------------------
+    match /rolePermissions/{roleId} {
+      allow read: if isAdmin();
+      allow write: if isSuperAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Audit Logs (immutable; Super Admin & authorized Admin read)
+    // ---------------------------------------------------------
+    match /auditLogs/{id} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // System Settings (public read for portal meta; Super Admin write)
+    // ---------------------------------------------------------
+    match /systemSettings/{id} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Contact Inquiries (public create with validation; Admin read)
+    // ---------------------------------------------------------
+    match /contactMessages/{id} {
+      allow create: if request.resource.data.keys().hasAll(['name', 'email', 'subject', 'message', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.email is string
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 2000;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Internal Atomic Counters (Cloud Functions only)
+    // ---------------------------------------------------------
+    match /systemCounters/{id} {
+      allow read, write: if false;
+    }
+  }
+}

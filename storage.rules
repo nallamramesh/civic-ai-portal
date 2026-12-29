@@ -1,0 +1,54 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isImage() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isDocumentOrImage() {
+      return request.resource.contentType.matches('(application/pdf|image/(jpeg|png|webp))');
+    }
+
+    function underSizeLimit(maxMb) {
+      return request.resource.size > 0 && request.resource.size <= maxMb * 1024 * 1024;
+    }
+
+    function isStaff() {
+      return isSignedIn() && request.auth.token.role in ['employee', 'admin', 'super_admin'];
+    }
+
+    // Citizen complaint attachments (staged per user UID before complaint commit)
+    match /complaints/staging/{userId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isStaff());
+      allow write: if isSignedIn()
+        && request.auth.uid == userId
+        && isDocumentOrImage()
+        && underSizeLimit(5);
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Finalized complaint attachments
+    match /complaints/{complaintId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isStaff() && isDocumentOrImage() && underSizeLimit(5);
+      allow delete: if false;
+    }
+
+    // Officer action-taken photos & resolution reports
+    match /actions/{complaintId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isStaff() && (isImage() || isDocumentOrImage()) && underSizeLimit(5);
+      allow delete: if false;
+    }
+
+    // Deny everything else by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
