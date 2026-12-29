@@ -37,6 +37,9 @@ export const FUNCTIONS_REGION = import.meta.env.VITE_FIREBASE_FUNCTIONS_REGION?.
 export const FCM_VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY?.trim() || '';
 export const PORTAL_SUPPORT_EMAIL = import.meta.env.VITE_SUPPORT_EMAIL?.trim() || 'support@civic-ai.example';
 export const PORTAL_SUPPORT_PHONE = import.meta.env.VITE_SUPPORT_PHONE?.trim() || 'Not configured';
+// Free Spark Mode (default: true) runs using ONLY Auth + Cloud Firestore (no Blaze, Storage, or Cloud Functions required).
+// Set VITE_SPARK_FREE_MODE=false after upgrading to Blaze and deploying Cloud Functions & Storage.
+export const IS_SPARK_FREE_MODE = import.meta.env.VITE_SPARK_FREE_MODE?.trim() !== 'false';
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
@@ -66,6 +69,19 @@ if (isFirebaseConfigured) {
 
 export function getFirebasePublicConfig() {
   return firebaseConfig;
+}
+
+/**
+ * Creates a temporary secondary Firebase App so an Admin/Super Admin can provision
+ * a new Employee/Admin account in Spark mode without signing out their own session.
+ */
+export function createSecondaryAuthApp(): { secondaryApp: FirebaseApp; secondaryAuth: Auth } {
+  if (!isFirebaseConfigured) {
+    throw new Error('Firebase is not configured.');
+  }
+  const name = `civic-provision-${Date.now()}`;
+  const secondaryApp = initializeApp(firebaseConfig, name);
+  return { secondaryApp, secondaryAuth: getAuth(secondaryApp) };
 }
 
 export function assertFirebaseConfigured(): {

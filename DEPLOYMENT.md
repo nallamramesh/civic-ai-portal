@@ -1,108 +1,92 @@
 # Deployment & Firebase Configuration Guide
 
-This guide walks through connecting **Civic AI** to a real Firebase project, provisioning the first Super Administrator safely (no hardcoded credentials), deploying Cloud Functions and security rules, and publishing the frontend on Vercel.
+Civic AI supports **two deployment modes**:
+
+1. **Free Spark Mode (Default — `$0`, no credit card required)** — uses only **Firebase Authentication** + **Cloud Firestore**.
+2. **Full Blaze Mode (Production server-side automation)** — adds **Firebase Storage** + **Cloud Functions v2** + **hourly scheduled escalation**.
 
 ---
 
-## 1. Create a Firebase Project
+## Option A — 100% Free Spark Mode (Recommended to Start)
 
-1. Go to [Firebase Console](https://console.firebase.google.com/) and create a new project.
-2. Enable **Authentication** → Sign-in method → **Email/Password**.
-3. Create a **Cloud Firestore** database (choose region `asia-south1` or match `VITE_FIREBASE_FUNCTIONS_REGION`).
-4. Enable **Firebase Storage**.
-5. Upgrade to the **Blaze (pay-as-you-go)** plan to deploy Cloud Functions and scheduled Pub/Sub triggers (`autoEscalateOverdueComplaints`).
+`VITE_SPARK_FREE_MODE` defaults to `true`, so no credit card, no Storage bucket, and no Cloud Functions are required.
 
-## 2. Obtain Web App Credentials
+### 1. Firebase Console Setup (Free)
+1. Enable **Security → Authentication → Email/Password**.
+2. Enable **Databases & Storage → Firestore Database** (Production mode, `asia-south1`).
+3. Add your Vercel domain (e.g., `civic-ai-portal.vercel.app`) under **Authentication → Settings → Authorized domains**.
 
-1. In Firebase Console → **Project Settings** → **General** → **Your apps** → Add **Web app (`</>`)**.
-2. Copy the config values into `.env` (never commit `.env` to Git):
+### 2. Deploy ONLY Free Firestore Rules & Indexes (Cloud Shell)
+```bash
+git pull origin main
+firebase deploy --only firestore:rules,firestore:indexes
+```
+*(No Blaze plan needed!)*
 
+### 3. Add Environment Variables to Vercel
+In **Vercel → Settings → Environment Variables**, add:
 ```env
-VITE_FIREBASE_API_KEY=...
-VITE_FIREBASE_AUTH_DOMAIN=...
-VITE_FIREBASE_PROJECT_ID=...
-VITE_FIREBASE_STORAGE_BUCKET=...
-VITE_FIREBASE_MESSAGING_SENDER_ID=...
-VITE_FIREBASE_APP_ID=...
+VITE_FIREBASE_API_KEY=your_apiKey
+VITE_FIREBASE_AUTH_DOMAIN=civic-ai-9294e.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=civic-ai-9294e
+VITE_FIREBASE_STORAGE_BUCKET=civic-ai-9294e.firebasestorage.app
+VITE_FIREBASE_MESSAGING_SENDER_ID=your_senderId
+VITE_FIREBASE_APP_ID=your_appId
 VITE_FIREBASE_FUNCTIONS_REGION=asia-south1
+VITE_SPARK_FREE_MODE=true
 ```
+Then click **Deployments → `⋯` → Redeploy**.
 
-3. *(Optional Web Push)* Project Settings → **Cloud Messaging** → **Web Push certificates** → Generate key pair → set `VITE_FIREBASE_VAPID_KEY`.
+### 4. Create Your First Super Admin (No Hardcoded Credentials)
+**Way 1 — Directly in Firebase Console (zero CLI needed):**
+1. **Authentication → Users → Add user** (enter your Super Admin email & strong password). Copy its **User UID**.
+2. **Firestore Database → Start collection** named `users`, Document ID = that **User UID**, with fields:
+   - `uid` (string): same User UID
+   - `email` (string): same email
+   - `fullName` (string): `Super Administrator`
+   - `mobileNumber` (string): your mobile
+   - `role` (string): `super_admin`
+   - `accountStatus` (string): `active`
+   - `districtId`, `mandalId`, `villageId`, `wardId` (string): `""`
+3. Sign in at `/employee/login`!
 
-## 3. Deploy Firestore Rules, Indexes, Storage Rules & Cloud Functions
+**Way 2 — Via bootstrap script** (see Option B step 4 below).
 
-```bash
-npm install -g firebase-tools
-firebase login
-firebase use <YOUR_PROJECT_ID>
+### What Works Free in Spark Mode
+- Citizen Registration, Login, Forgot Password, Profile
+- Dynamic Geography (`District → Mandal → Village → Ward`), Departments, Designations, Categories
+- Complaint submission with atomic `GRV-YYYY-NNNNNN` ID, duplicate check & officer assignment
+- Compressed photo attachments (client-side JPEG compression ≤ 220 KB stored in Firestore)
+- Sanitized public tracking by exact reference ID (`publicTracking/{refId}`, `list` blocked, zero PII)
+- Employee dashboard, remarks, rejection reasons, forwarding, citizen reopen requests
+- Manual/admin escalation check (**Run Escalation Check** button, idempotent, preserves history)
+- Provisioning Employees & Admins via secondary Auth instance (keeps Admin signed in)
+- Live Recharts analytics, CSV export, in-app notifications, audit logs
 
-# Build Cloud Functions TypeScript
-npm --prefix functions run build
+> **Security note:** In Spark mode, routing and escalation execute from the authenticated browser session (guarded by `firestore.rules`). For strict server-isolated production deployments, upgrade to **Blaze Mode** below.
 
-# Deploy rules, indexes, and functions
-firebase deploy --only firestore:rules,firestore:indexes,storage:rules,functions
-```
+---
 
-> **Note:** Composite indexes in `firestore.indexes.json` may take 1–3 minutes to finish building in Firebase Console.
+## Option B — Full Blaze Mode (Server-Side Cloud Functions + Storage)
 
-## 4. Bootstrap the First Super Administrator (No Hardcoded Credentials)
-
-1. Generate a temporary service account key in Firebase Console → **Project Settings** → **Service accounts** → **Generate new private key**.
-2. Keep the JSON file **outside** the repository (never commit it).
-3. Run the bootstrap script once:
-
-```bash
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccountKey.json
-export SUPER_ADMIN_EMAIL=admin@yourdomain.org
-export SUPER_ADMIN_PASSWORD="UseAStrongUniquePassword123!"
-export SUPER_ADMIN_NAME="Primary Super Administrator"
-
-node functions/scripts/bootstrap-super-admin.mjs
-```
-
-4. Delete the downloaded service account JSON file once done.
-5. Sign in at `/employee/login` with your Super Administrator credentials.
-
-## 5. Initial Data Configuration (Required Before Citizen Registration)
-
-Inside the Admin Dashboard (`/admin`), configure the live database in this order:
-1. **Geography Hierarchy** (`/admin/geography`): Districts → Mandals → Villages → Wards.
-2. **Departments, Designations & Categories** (`/admin/categories`):
-   - Designations (e.g., Level 1 `Ward Member` / ward, Level 2 `MPTC / GPTC Representative` / village, Level 3 `MRO / VRO` / mandal, Level 4–5 Higher / District Authorities).
-   - Departments and Complaint Categories.
-3. **Escalation Policies** (`/admin/escalation`): Create a default (or category-specific) escalation policy with deadline days (e.g., 3 → 5 → 7 days).
-4. **Employees** (`/admin/employees`): Provision officer accounts mapped to designations and jurisdictions.
-
-## 6. Push to GitHub & Deploy Frontend to Vercel
-
-1. Confirm `.env` and any service account keys are ignored (`.gitignore` already blocks them).
-2. Push your repository to GitHub.
-3. In [Vercel](https://vercel.com/), click **Add New Project** and import your GitHub repository.
-4. Framework Preset: **Vite** · Build Command: `npm run build` · Output Directory: `dist`.
-5. Add all `VITE_*` variables from `.env.example` under **Project Settings → Environment Variables**.
-6. Deploy. (`vercel.json` already configures SPA fallback rewrites and security headers.)
-7. In Firebase Console → **Authentication → Settings → Authorized domains**, add your Vercel domain (`your-app.vercel.app`).
-
-## 7. Local Emulator Testing (Optional)
-
-```bash
-# In .env set: VITE_USE_FIREBASE_EMULATORS=true
-npm --prefix functions run build
-firebase emulators:start
-```
-
-In a second terminal:
-```bash
-npm run dev
-```
-
-## 8. Verification Checklist Before Go-Live
-
-- [ ] Citizen registration cascades District → Mandal → Village → Ward from Firestore.
-- [ ] Unauthenticated users cannot read `users`, `complaints`, `escalations`, or `auditLogs`.
-- [ ] Citizen A cannot read Citizen B's complaints.
-- [ ] Officer A cannot update complaints outside their jurisdiction.
-- [ ] Submitting a complaint generates a unique `GRV-YYYY-NNNNNN` ID and notifies both citizen and officer.
-- [ ] Updating a complaint to `Rejected` requires a rejection reason.
-- [ ] Running `runEscalationCheck` escalates overdue unresolved complaints exactly once and preserves history.
-- [ ] Homepage statistics match real Firestore totals (zero fabricated values).
+1. Upgrade your project from **Spark → Blaze** in Firebase Console.
+2. Enable **Databases & Storage → Storage** (`asia-south1`).
+3. Deploy everything from Cloud Shell or your terminal:
+   ```bash
+   npm --prefix functions install
+   npm --prefix functions run build
+   firebase deploy --only firestore:rules,firestore:indexes,storage:rules,functions
+   ```
+4. Bootstrap the first Super Admin (keep the service account JSON outside Git and delete it afterwards):
+   ```bash
+   export GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccountKey.json
+   export SUPER_ADMIN_EMAIL=admin@yourdomain.org
+   export SUPER_ADMIN_PASSWORD="StrongPassword123!"
+   export SUPER_ADMIN_NAME="Primary Super Administrator"
+   node functions/scripts/bootstrap-super-admin.mjs
+   ```
+5. In Vercel (and `.env`), set:
+   ```env
+   VITE_SPARK_FREE_MODE=false
+   ```
+   and **Redeploy** so the frontend calls Cloud Functions v2 and Firebase Storage (with hourly scheduled automatic escalation via Pub/Sub).

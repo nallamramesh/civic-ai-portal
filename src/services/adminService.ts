@@ -13,7 +13,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { assertFirebaseConfigured, isFirebaseConfigured } from '@/lib/firebase';
+import { assertFirebaseConfigured, IS_SPARK_FREE_MODE, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  createStaffAccountSpark,
+  runEscalationCheckSpark,
+  updateStaffAccountSpark,
+} from './sparkBackend';
 import type {
   AuditLog,
   EscalationPolicy,
@@ -52,6 +57,9 @@ export async function createEmployeeViaFunction(payload: {
   villageId?: string;
   wardId?: string;
 }) {
+  if (IS_SPARK_FREE_MODE) {
+    return createStaffAccountSpark('employee', payload);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'createEmployeeAccount');
   const res = await callable(payload);
@@ -70,6 +78,9 @@ export async function updateEmployeeViaFunction(payload: {
   fullName?: string;
   mobileNumber?: string;
 }) {
+  if (IS_SPARK_FREE_MODE) {
+    return updateStaffAccountSpark(payload);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'updateEmployeeAccount');
   const res = await callable(payload);
@@ -85,6 +96,9 @@ export async function createAdminViaFunction(payload: {
   districtId?: string;
   permissions: string[];
 }) {
+  if (IS_SPARK_FREE_MODE) {
+    return createStaffAccountSpark('admin', payload);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'createAdminAccount');
   const res = await callable(payload);
@@ -119,6 +133,9 @@ export async function saveEscalationPolicy(
 }
 
 export async function triggerManualEscalationCheck() {
+  if (IS_SPARK_FREE_MODE) {
+    return runEscalationCheckSpark();
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable<
     undefined,
@@ -166,6 +183,16 @@ export async function fetchRolePermissions(): Promise<RolePermissionConfig[]> {
 }
 
 export async function saveRolePermissionsViaFunction(role: UserRole, permissions: string[]) {
+  if (IS_SPARK_FREE_MODE) {
+    const { db, auth } = assertFirebaseConfigured();
+    await setDoc(doc(db, 'rolePermissions', role), {
+      role,
+      permissions,
+      updatedBy: auth.currentUser?.uid || 'super_admin',
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'updateRolePermissions');
   await callable({ role, permissions });

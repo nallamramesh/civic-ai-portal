@@ -11,8 +11,16 @@ import {
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { assertFirebaseConfigured, isFirebaseConfigured } from '@/lib/firebase';
+import { assertFirebaseConfigured, IS_SPARK_FREE_MODE, isFirebaseConfigured } from '@/lib/firebase';
 import { sanitizeFileName, validateUploadFile } from '@/lib/utils';
+import {
+  encodeAttachmentsForSpark,
+  forwardComplaintSpark,
+  reopenComplaintSpark,
+  submitComplaintSpark,
+  trackComplaintSpark,
+  updateComplaintStatusSpark,
+} from './sparkBackend';
 import type {
   Attachment,
   Complaint,
@@ -61,6 +69,10 @@ export async function uploadAttachments(
   kind: Attachment['kind'],
   uploadedBy: string
 ): Promise<Attachment[]> {
+  if (IS_SPARK_FREE_MODE) {
+    return encodeAttachmentsForSpark(files, kind, uploadedBy);
+  }
+
   const { storage } = assertFirebaseConfigured();
   const uploaded: Attachment[] = [];
 
@@ -111,6 +123,10 @@ export interface SubmitComplaintPayload {
 }
 
 export async function submitComplaintViaFunction(payload: SubmitComplaintPayload) {
+  if (IS_SPARK_FREE_MODE) {
+    return submitComplaintSpark(payload);
+  }
+
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable<
     SubmitComplaintPayload,
@@ -142,7 +158,6 @@ export async function listCitizenComplaints(citizenId: string): Promise<Complain
 export async function listOfficerComplaints(officer: UserProfile): Promise<Complaint[]> {
   if (!isFirebaseConfigured) return [];
   const { db } = assertFirebaseConfigured();
-  // Query directly assigned complaints first, plus jurisdiction complaints allowed by security rules
   const assignedQ = query(
     collection(db, 'complaints'),
     where('assignedOfficerId', '==', officer.uid),
@@ -243,6 +258,9 @@ export async function updateComplaintStatusViaFunction(payload: {
   rejectionReason?: string;
   attachments?: Attachment[];
 }) {
+  if (IS_SPARK_FREE_MODE) {
+    return updateComplaintStatusSpark(payload);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'updateComplaintStatus');
   const res = await callable(payload);
@@ -250,6 +268,9 @@ export async function updateComplaintStatusViaFunction(payload: {
 }
 
 export async function reopenComplaintViaFunction(complaintDocId: string, reason: string) {
+  if (IS_SPARK_FREE_MODE) {
+    return reopenComplaintSpark(complaintDocId, reason);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'reopenComplaint');
   const res = await callable({ complaintDocId, reason });
@@ -261,6 +282,9 @@ export async function forwardComplaintViaFunction(
   targetOfficerId: string,
   remarks: string
 ) {
+  if (IS_SPARK_FREE_MODE) {
+    return forwardComplaintSpark(complaintDocId, targetOfficerId, remarks);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable(functions, 'forwardComplaint');
   const res = await callable({ complaintDocId, targetOfficerId, remarks });
@@ -268,6 +292,9 @@ export async function forwardComplaintViaFunction(
 }
 
 export async function trackComplaintPublicly(complaintId: string): Promise<TrackComplaintResult> {
+  if (IS_SPARK_FREE_MODE) {
+    return trackComplaintSpark(complaintId);
+  }
   const { functions } = assertFirebaseConfigured();
   const callable = httpsCallable<{ complaintId: string }, TrackComplaintResult>(
     functions,

@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { listAllComplaints } from '@/services/complaintService';
 import { listEmployees, triggerManualEscalationCheck } from '@/services/adminService';
 import { RESOLVED_STATUSES } from '@/lib/constants';
+import { IS_SPARK_FREE_MODE } from '@/lib/firebase';
 import { extractErrorMessage, isDeadlinePast } from '@/lib/utils';
 import type { Complaint, UserProfile } from '@/types';
 
@@ -77,6 +78,12 @@ export function AdminOverviewPage() {
           </Button>
         }
       />
+
+      {IS_SPARK_FREE_MODE && (
+        <div className="mb-5 rounded-md border border-navy-200 bg-navy-50 px-4 py-3 text-xs sm:text-sm text-navy-900">
+          <strong className="font-semibold">Free Spark Mode active:</strong> Running on Firebase Authentication and Cloud Firestore only (no Blaze billing, Storage, or Cloud Functions required). Photos are compressed client-side, tracking uses sanitized <code className="rounded bg-white px-1 py-0.5 text-xs border border-navy-200">publicTracking</code> docs, and escalation runs whenever you click <strong>Run Escalation Check</strong>. Set <code className="rounded bg-white px-1 py-0.5 text-xs border border-navy-200">VITE_SPARK_FREE_MODE=false</code> later if you upgrade to Blaze.
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 mb-6">
         <StatCard label="Total Complaints" value={complaints.length} icon={<FileText className="h-5 w-5" />} tone="navy" loading={loading} />
